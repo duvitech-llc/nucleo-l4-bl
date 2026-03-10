@@ -195,6 +195,22 @@ test\.venv\Scripts\python test/dfu-test.py program-signed \
     --manifest
 ```
 
+### Example — flash the bundled example application
+
+A pre-built example binary is included at `test/example-app/nucleo-l4-app.bin`. With the device in DFU mode:
+
+```bash
+test\.venv\Scripts\python test/dfu-test.py program-signed ^
+    test\example-app\nucleo-l4-app.bin ^
+    test\keys\fw_signing_key.pem ^
+    --address      0x08020000 ^
+    --meta-address 0x0801F800 ^
+    --link-origin  0x08000000 ^
+    --run-origin   0x08020000 ^
+    --trust-keyfile test\keys\boot_trust_hmac_key.bin ^
+    --manifest
+```
+
 `--trust-keyfile` seals the HMAC trust tag — **strongly recommended** to avoid the multi-second ECDSA cold-boot delay.
 
 `--manifest` sends the zero-length DNLOAD that triggers the device to leave DFU and boot the application.
