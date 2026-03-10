@@ -63,7 +63,7 @@
   * @{
   */
 
-#define FLASH_DESC_STR      "@Firmware/0x08008000/1*2Kg,100*2Kg"
+#define FLASH_DESC_STR      "@Firmware/0x0801F800/1*2Kg,100*2Kg"
 #define FLASH_ERASE_TIME    (uint16_t)50
 #define FLASH_PROGRAM_TIME  (uint16_t)50                                                             
 
@@ -459,7 +459,7 @@ uint16_t MEM_If_GetStatus_FS(uint32_t Add, uint8_t Cmd, uint8_t *buffer)
       buffer[2] = (uint8_t)(FLASH_ERASE_TIME >> 8);
       buffer[3] = 0;
     break;
-    
+
     default:
       buffer[1] = (uint8_t)FLASH_ERASE_TIME;
       buffer[2] = (uint8_t)(FLASH_ERASE_TIME >> 8);
