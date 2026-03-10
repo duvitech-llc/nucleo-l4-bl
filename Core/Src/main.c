@@ -24,6 +24,7 @@
 /* USER CODE BEGIN Includes */
 #include "common.h"
 #include "memory_map.h"
+#include "bl_trust.h"
 
 #include "utils.h"
 
@@ -35,6 +36,7 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef  void (*pFunction)(void);
 
 /* USER CODE END PTD */
 
@@ -80,7 +82,51 @@ static void MX_TIM2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void jump_to_application(uint32_t app_base)
+{
+    pFunction jump_to_app;
+    uint32_t jump_address;
+    const uint32_t *app_vectors = (const uint32_t *)app_base;
 
+    debug_uart_tx("BL: jump prep\r\n");
+
+    __disable_irq();
+
+    /* Stop SysTick */
+    SysTick->CTRL = 0;
+    SysTick->LOAD = 0;
+    SysTick->VAL  = 0;
+
+    /* Reset clock configuration to default (HSI) */
+    HAL_RCC_DeInit();
+
+    /* Disable all NVIC interrupts */
+    for (uint32_t i = 0; i < 8; i++)
+    {
+        NVIC->ICER[i] = 0xFFFFFFFF;
+        NVIC->ICPR[i] = 0xFFFFFFFF;
+    }
+
+    /* Set vector table location */
+    SCB->VTOR = app_base;
+
+    /* Load MSP from application's vector table */
+    __set_MSP(app_vectors[0]);
+
+    /* Jump to application's Reset_Handler */
+    jump_address = app_vectors[1];
+    jump_to_app = (pFunction)jump_address;
+
+    __enable_irq();
+
+    debug_uart_tx("BL: jump\r\n");
+
+    jump_to_app();
+
+    while (1)
+    {
+    }
+}
 /* USER CODE END 0 */
 
 /**
@@ -116,11 +162,15 @@ int main(void)
   MX_I2C1_Init();
   MX_USART2_UART_Init();
   MX_CRC_Init();
-  MX_IWDG_Init();
   MX_TIM2_Init();
-  MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
-
+  const fw_metadata_t *meta = bl_metadata_ptr();
+  bl_reset_flags_t reset_flags;
+  uint8_t app_sp_sane;
+  uint8_t app_rv_sane;
+  uint8_t meta_valid;
+  uint8_t enter_dfu;
+  
   debug_uart_clear();
   debug_uart_tx("LIFU Nucleo Bootloader\r\n");
   debug_uart_tx("VER: ");
@@ -133,6 +183,68 @@ int main(void)
 
   debug_uart_tx("BL: boot start\r\n");
 
+  reset_flags = bl_read_and_clear_reset_flags();
+  debug_uart_tx("BL: bootstate init\r\n");
+  bl_bootstate_init();
+  bl_clear_boot_state_cold(&reset_flags);
+
+  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+
+  debug_uart_tx("BL: app_sp_sane check\r\n");
+  app_sp_sane = bl_app_stack_pointer_sane();
+  debug_uart_tx("BL: app_rv_sane check\r\n");
+  app_rv_sane = bl_app_reset_vector_sane();
+  if ((app_sp_sane == 1U) && (app_rv_sane == 1U))
+  {
+    debug_uart_tx("BL: metadata/auth check\r\n");
+    meta_valid = firmware_metadata_valid(meta);
+  }
+  else
+  {
+    debug_uart_tx("BL: metadata/auth skipped\r\n");
+    meta_valid = 0U;
+  }
+
+  enter_dfu = bl_should_enter_dfu(&reset_flags, meta_valid, meta);
+
+  if (app_sp_sane == 0U)
+  {
+    debug_uart_tx("BL: app SP invalid\r\n");
+  }
+
+  if (app_rv_sane == 0U)
+  {
+    debug_uart_tx("BL: app RV invalid\r\n");
+  }
+
+  if (meta_valid == 0U)
+  {
+    debug_uart_tx("BL: metadata/auth invalid\r\n");
+  }
+
+
+  /* Boot only if metadata/authentication checks pass and app stack pointer is sane. */
+  if ((enter_dfu == 0U) && (app_sp_sane == 1U) && (app_rv_sane == 1U) && (meta_valid == 1U))
+  {
+    bl_mark_boot_in_progress();
+
+    /* Start watchdog before handing off so a hung app will reset back into the bootloader. */
+    MX_IWDG_Init();
+
+    debug_uart_tx("BL: jumping to app\r\n");
+    jump_to_application(APPLICATION_ADDRESS);
+  }
+
+  debug_uart_tx("BL: entering DFU mode\r\n");
+
+  bl_clear_boot_in_progress();
+  
+  debug_uart_tx("BL: init USB\r\n");
+  MX_USB_DEVICE_Init();
+  HAL_Delay(100);
+  debug_uart_tx("BL: USB ready\r\n");
+    
+  MX_IWDG_Init();
 
   /* USER CODE END 2 */
 
@@ -143,6 +255,15 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+    HAL_Delay(250);
+    /* Refresh IWDG: reload counter */    
+    if(HAL_IWDG_Refresh(&hiwdg) != HAL_OK)
+    {
+      /* Refresh Error */
+      Error_Handler();
+    }
+
   }
   /* USER CODE END 3 */
 }
@@ -304,7 +425,7 @@ static void MX_IWDG_Init(void)
 
   /* USER CODE END IWDG_Init 1 */
   hiwdg.Instance = IWDG;
-  hiwdg.Init.Prescaler = IWDG_PRESCALER_32;
+  hiwdg.Init.Prescaler = IWDG_PRESCALER_16;
   hiwdg.Init.Window = 4095;
   hiwdg.Init.Reload = 4095;
   if (HAL_IWDG_Init(&hiwdg) != HAL_OK)
@@ -495,6 +616,8 @@ void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
+  
+  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
   __disable_irq();
   while (1)
   {

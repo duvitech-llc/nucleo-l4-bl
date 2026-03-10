@@ -210,3 +210,8 @@ void debug_uart_clear(void)
 {
   (void)HAL_UART_Transmit(&DEBUG_UART, (uint8_t *)"\033c", 2U, 100U);
 }
+
+uint32_t firmware_crc32(uint32_t fw_addr, uint32_t fw_len)
+{
+  return HAL_CRC_Calculate(&hcrc, (uint32_t *)fw_addr, fw_len);
+}
